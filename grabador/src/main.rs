@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod audio;
 mod recorder;
 
+use audio::{Levels, Mixer};
 use eframe::egui;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 use recorder::{Config, Session, Source};
 use std::{path::PathBuf, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use windows_capture::{monitor::Monitor, window::Window};
@@ -16,6 +19,8 @@ struct App {
     fps: u32,
     mbps: u32,
     session: Option<(Session, Instant)>,
+    mixer: Option<Mixer>,
+    levels: Arc<Levels>,
     status: String,
 }
 
@@ -55,11 +60,21 @@ impl App {
         self.status = format!("Guardando en {}", path.display());
         // H.264 necesita medidas pares
         let config = Config { width: w & !1, height: h & !1, fps: self.fps, mbps: self.mbps, path };
-        self.session = Some((recorder::start(source, config)?, Instant::now()));
+        let session = recorder::start(source, config)?;
+        let (mixer, warning) = Mixer::start(session.callback(), self.levels.clone());
+        if !warning.is_empty() {
+            self.status = warning;
+        }
+        self.mixer = Some(mixer);
+        self.session = Some((session, Instant::now()));
         Ok(())
     }
 
     fn stop(&mut self) {
+        // Primero el audio, después se cierra el archivo
+        if let Some(mixer) = self.mixer.take() {
+            mixer.stop();
+        }
         if let Some((session, _)) = self.session.take() {
             if let Err(e) = recorder::stop(session) {
                 self.status = format!("Error al guardar: {e}");
@@ -104,6 +119,19 @@ impl eframe::App for App {
                 ui.add(egui::Slider::new(&mut self.mbps, 2..=40).text("Mbps"));
             });
             ui.separator();
+            ui.label("Mezclador");
+            for (name, level) in [("🔊 Sistema", &self.levels.system), ("🎤 Micrófono", &self.levels.mic)] {
+                let mut value = level.load(Relaxed);
+                let mut on = value > 0;
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut on, name).changed() {
+                        value = if on { 100 } else { 0 };
+                    }
+                    ui.add(egui::Slider::new(&mut value, 0..=200).suffix("%"));
+                });
+                level.store(value, Relaxed);
+            }
+            ui.separator();
             if let Some((_, since)) = &self.session {
                 let s = since.elapsed().as_secs();
                 if ui.button(format!("■ Detener  {:02}:{:02}", s / 60, s % 60)).clicked() {
@@ -127,7 +155,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([360.0, 260.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([380.0, 340.0]),
         ..Default::default()
     };
     eframe::run_native(TITLE, options, Box::new(|cc| {
@@ -138,6 +166,8 @@ fn main() -> eframe::Result {
             fps: 30,
             mbps: 8,
             session: None,
+            mixer: None,
+            levels: Arc::new(Levels { system: 100.into(), mic: 100.into() }),
             status: String::new(),
         }))
     }))

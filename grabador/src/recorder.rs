@@ -31,6 +31,16 @@ pub struct Recorder {
     next: i64,
 }
 
+impl Recorder {
+    pub fn push_audio(&mut self, pcm: &[u8]) {
+        if let Some(encoder) = self.encoder.as_mut() {
+            if let Err(e) = encoder.send_audio_buffer(pcm, 0) {
+                eprintln!("audio: {e}");
+            }
+        }
+    }
+}
+
 impl GraphicsCaptureApiHandler for Recorder {
     type Flags = Config;
     type Error = Error;
@@ -41,7 +51,7 @@ impl GraphicsCaptureApiHandler for Recorder {
             VideoSettingsBuilder::new(c.width, c.height)
                 .frame_rate(c.fps)
                 .bitrate(c.mbps * 1_000_000),
-            AudioSettingsBuilder::new().disabled(true),
+            AudioSettingsBuilder::new(),
             ContainerSettingsBuilder::new(),
             &c.path,
         )?;
